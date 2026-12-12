@@ -57,19 +57,19 @@ docker compose ps        # postgres and kafka should be "healthy"
 
 All ports are bound to `127.0.0.1`, so these services are not reachable from other devices on your network. Kafka topics are created by the `kafka-init` service.
 
-### 3. Install dependencies and run migrations
+### 3. Install dependencies
 
 ```bash
 npm install
 ```
 
-Database setup with Prisma 8 (contract, migrations) will be documented in Milestone 1
+> Database setup with Prisma 8 (contract and migrations) will be documented in Milestone 1.
 
-Run the services
+### 4. Run the services
 
 > Coming in Milestone 1 and 2. Planned commands: `npm run dev:api`, `npm run dev:relay`, `npm run dev:scheduler`, `npm run dev:consumers`.
 
-### 4. Project structure
+## Project structure
 
 ```
 clinic-scheduler/
@@ -87,6 +87,13 @@ clinic-scheduler/
 │   └── consumers/          # reminders, waitlist, metrics, e-mail
 └── test/
 ```
+
+## Security notes
+
+- Secrets live only in `.env` (git-ignored); `.env.example` has no real values.
+- Passwords and `JWT_SECRET` are generated randomly, one per purpose.
+- Planned: short-lived access tokens, refresh tokens, and key rotation for JWT signing.
+
 ## Author
 
 **Ryann** — [LinkedIn](https://www.linkedin.com/in/jos%C3%A9-ryann/) · [GitHub](https://github.com/RyannFB)
