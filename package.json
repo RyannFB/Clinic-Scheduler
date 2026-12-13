@@ -14,7 +14,6 @@
   "version": "1.0.0",
   "description": "- Docker Desktop (or Docker Engine) with Docker Compose\r - Node.js 26 (see `.nvmrc`), ideally via `fnm` or `nvm`",
   "main": "index.js",
-
   "repository": {
     "type": "git",
     "url": "git+https://github.com/RyannFB/Clinic-Scheduler.git"
