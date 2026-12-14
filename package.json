@@ -8,7 +8,8 @@
     "dotenv": "^18.0.10",
     "fastify": "^5.12.9",
     "pg": "^8.23.1",
-    "temporal-polyfill": "^1.0.9"
+    "temporal-polyfill": "^1.0.9",
+    "tsconfig": "^7.0.0"
   },
   "name": "clinic-scheduler",
   "version": "1.0.0",
@@ -32,5 +33,9 @@
     "prisma": "^8.0.0-rc.43",
     "tsx": "^4.23.16",
     "typescript": "^7.0.2"
+  },
+  "scripts": {
+    "contract:emit": "prisma contract emit",
+    "postinstall": "prisma skills sync || exit 0"
   }
 }

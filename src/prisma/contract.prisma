@@ -1,0 +1,243 @@
+// use prisma-8
+
+// Needed by the "no overlapping appointments" constraint (added in a custom migration).
+extension btree_gist {}
+
+// ---------------------------------------------------------------------------
+// Enums (stored as text; Prisma adds a CHECK so only these values are accepted)
+// ---------------------------------------------------------------------------
+
+enum UserRole {
+  @@type("pg/text@1")
+  OWNER        = "OWNER"
+  PROFESSIONAL = "PROFESSIONAL"
+  RECEPTION    = "RECEPTION"
+}
+
+enum AppointmentStatus {
+  @@type("pg/text@1")
+  SCHEDULED = "SCHEDULED"
+  CONFIRMED = "CONFIRMED"
+  CANCELLED = "CANCELLED"
+  COMPLETED = "COMPLETED"
+  NO_SHOW   = "NO_SHOW"
+}
+
+enum ReminderType {
+  @@type("pg/text@1")
+  BEFORE_24H = "BEFORE_24H"
+  BEFORE_2H  = "BEFORE_2H"
+}
+
+enum ReminderStatus {
+  @@type("pg/text@1")
+  PENDING   = "PENDING"
+  PUBLISHED = "PUBLISHED"
+  SENT      = "SENT"
+  CANCELLED = "CANCELLED"
+  FAILED    = "FAILED"
+}
+
+enum WaitlistStatus {
+  @@type("pg/text@1")
+  WAITING   = "WAITING"
+  OFFERED   = "OFFERED"
+  BOOKED    = "BOOKED"
+  EXPIRED   = "EXPIRED"
+  CANCELLED = "CANCELLED"
+}
+
+enum OutboxStatus {
+  @@type("pg/text@1")
+  PENDING   = "PENDING"
+  PUBLISHED = "PUBLISHED"
+  FAILED    = "FAILED"
+}
+
+// ---------------------------------------------------------------------------
+// Tenancy and users
+// ---------------------------------------------------------------------------
+
+model Clinic {
+  id        Uuid     @id @onCreate(uuid(7))
+  name      String
+  slug      String   @unique
+  timezone  String   @default("America/Sao_Paulo")
+  createdAt DateTime @default(now())
+  updatedAt temporal.UpdatedAt
+
+  users         User[]
+  professionals Professional[]
+  patients      Patient[]
+  appointments  Appointment[]
+  reminders     Reminder[]
+  waitlist      WaitlistEntry[]
+}
+
+model User {
+  id           Uuid     @id @onCreate(uuid(7))
+  clinicId     Uuid
+  email        String
+  name         String
+  passwordHash String
+  role         UserRole @default(RECEPTION)
+  active       Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    temporal.UpdatedAt
+
+  clinic       Clinic        @relation(fields: [clinicId], references: [id], onDelete: Restrict)
+  professional Professional?
+
+  @@unique([clinicId, email])
+}
+
+model Professional {
+  id              Uuid     @id @onCreate(uuid(7))
+  clinicId        Uuid
+  userId          Uuid?    @unique
+  name            String
+  specialty       String?
+  slotDurationMin Int      @default(50)
+  active          Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       temporal.UpdatedAt
+
+  clinic       Clinic             @relation(fields: [clinicId], references: [id], onDelete: Restrict)
+  user         User?              @relation(fields: [userId], references: [id], onDelete: SetNull)
+  availability AvailabilityRule[]
+  appointments Appointment[]
+  waitlist     WaitlistEntry[]
+}
+
+// Weekly working hours. Times are minutes since midnight in the clinic time zone.
+model AvailabilityRule {
+  id             Uuid     @id @onCreate(uuid(7))
+  professionalId Uuid
+  dayOfWeek      Int // 0 = Sunday ... 6 = Saturday
+  startMinute    Int
+  endMinute      Int
+  active         Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      temporal.UpdatedAt
+
+  professional Professional @relation(fields: [professionalId], references: [id], onDelete: Cascade)
+
+  @@index([professionalId, dayOfWeek])
+  @@check(expression: sql`"dayOfWeek" >= 0 AND "dayOfWeek" <= 6`, name: "availability_day_of_week_valid")
+  @@check(expression: sql`"startMinute" >= 0 AND "endMinute" <= 1440 AND "endMinute" > "startMinute"`, name: "availability_minutes_valid")
+}
+
+model Patient {
+  id             Uuid      @id @onCreate(uuid(7))
+  clinicId       Uuid
+  name           String
+  email          String?
+  phone          String?
+  consentGivenAt DateTime? // LGPD: when the patient consented
+  anonymizedAt   DateTime? // LGPD: right to erasure (personal data is wiped, row kept)
+  createdAt      DateTime  @default(now())
+  updatedAt      temporal.UpdatedAt
+
+  clinic       Clinic          @relation(fields: [clinicId], references: [id], onDelete: Restrict)
+  appointments Appointment[]
+  waitlist     WaitlistEntry[]
+
+  @@unique([clinicId, email])
+}
+
+// ---------------------------------------------------------------------------
+// Scheduling
+// ---------------------------------------------------------------------------
+
+model Appointment {
+  id               Uuid              @id @onCreate(uuid(7))
+  clinicId         Uuid
+  professionalId   Uuid
+  patientId        Uuid
+  startsAt         DateTime
+  endsAt           DateTime
+  status           AppointmentStatus @default(SCHEDULED)
+  // Only the SHA-256 hash of the public confirm/cancel token is stored.
+  confirmTokenHash String            @unique
+  confirmedAt      DateTime?
+  cancelledAt      DateTime?
+  cancelReason     String?
+  createdAt        DateTime          @default(now())
+  updatedAt        temporal.UpdatedAt
+
+  clinic       Clinic       @relation(fields: [clinicId], references: [id], onDelete: Restrict)
+  professional Professional @relation(fields: [professionalId], references: [id], onDelete: Restrict)
+  patient      Patient      @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  reminders    Reminder[]
+
+  @@index([clinicId, startsAt])
+  @@index([professionalId, startsAt])
+  @@check(expression: sql`"endsAt" > "startsAt"`, name: "appointment_valid_range")
+}
+
+model Reminder {
+  id            Uuid           @id @onCreate(uuid(7))
+  clinicId      Uuid
+  appointmentId Uuid
+  type          ReminderType
+  sendAt        DateTime
+  status        ReminderStatus @default(PENDING)
+  attempts      Int            @default(0)
+  sentAt        DateTime?
+  createdAt     DateTime       @default(now())
+  updatedAt     temporal.UpdatedAt
+
+  clinic      Clinic      @relation(fields: [clinicId], references: [id], onDelete: Restrict)
+  appointment Appointment @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
+
+  @@unique([appointmentId, type]) // generating reminders twice never duplicates them
+  @@index([status, sendAt]) // the scheduler queries by this
+}
+
+model WaitlistEntry {
+  id                  Uuid           @id @onCreate(uuid(7))
+  clinicId            Uuid
+  professionalId      Uuid
+  patientId           Uuid
+  desiredDate         DateTime?
+  status              WaitlistStatus @default(WAITING)
+  offeredSlotStartsAt DateTime?
+  offeredUntil        DateTime?
+  createdAt           DateTime       @default(now())
+  updatedAt           temporal.UpdatedAt
+
+  clinic       Clinic       @relation(fields: [clinicId], references: [id], onDelete: Restrict)
+  professional Professional @relation(fields: [professionalId], references: [id], onDelete: Restrict)
+  patient      Patient      @relation(fields: [patientId], references: [id], onDelete: Restrict)
+
+  @@index([clinicId, professionalId, status, createdAt])
+}
+
+// ---------------------------------------------------------------------------
+// Event infrastructure
+// ---------------------------------------------------------------------------
+
+model OutboxEvent {
+  id            Uuid         @id @onCreate(uuid(7))
+  aggregateType String
+  aggregateId   Uuid
+  topic         String
+  partitionKey  String
+  payload       Json(storage: jsonb)
+  status        OutboxStatus @default(PENDING)
+  attempts      Int          @default(0)
+  lastError     String?
+  publishedAt   DateTime?
+  createdAt     DateTime     @default(now())
+
+  @@index([status, createdAt]) // the relay queries by this
+}
+
+// One row per (event, consumer): the same event can be handled once by each consumer.
+model ProcessedEvent {
+  eventId     Uuid
+  consumer    String
+  processedAt DateTime @default(now())
+
+  @@id([eventId, consumer])
+}
